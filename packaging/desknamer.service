@@ -1,0 +1,24 @@
+# Optional systemd user service for DeskNamer (Ubuntu).
+#
+# Install:
+#   mkdir -p ~/.config/systemd/user
+#   cp packaging/desknamer.service ~/.config/systemd/user/
+#   # edit ExecStart to point at your desknamer binary, then:
+#   systemctl --user enable --now desknamer.service
+#
+# (XDG autostart via `desknamer autostart enable` is the default and simpler.)
+
+[Unit]
+Description=DeskNamer — name your desktops, know where you are
+Documentation=https://github.com/yourname/desknamer
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/desknamer run
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

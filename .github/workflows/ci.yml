@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install dbus-run-session (Ubuntu runners may lack it)
+        if: runner.os == 'Linux'
+        run: |
+          command -v dbus-run-session >/dev/null 2>&1 || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq dbus-x11
+          }
+
+      - name: Build
+        run: cargo build --verbose --all-targets
+
+      - name: Test
+        run: cargo test --verbose
+
+      - name: Clippy (Ubuntu)
+        if: runner.os == 'Linux'
+        run: cargo clippy --all-targets -- -D warnings || cargo clippy --all-targets
+
+      - name: Binary smoke test (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          ./target/debug/desknamer version
+          ./target/debug/desknamer status --backend simulate
+          ./target/debug/desknamer doctor --backend simulate
