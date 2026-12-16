@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeskNamer — Rename Spaces</title>
+<style>
+  :root {
+    --bg: #1e1e24; --panel: #26262e; --row: #2d2d37; --row-active: #34344a;
+    --text: #e8e8ee; --muted: #9a9aa8; --accent: #7aa2ff; --border: #3a3a46;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 -apple-system, "Segoe UI", "Noto Sans", Ubuntu, Cantarell, sans-serif;
+    display: flex; justify-content: center; padding: 28px 16px;
+  }
+  .window {
+    width: 100%; max-width: 640px; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    box-shadow: 0 12px 40px rgba(0,0,0,.45);
+  }
+  header { padding: 14px 18px 10px; border-bottom: 1px solid var(--border); }
+  header h1 { margin: 0; font-size: 15px; font-weight: 600; }
+  header .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .menubar-preview {
+    margin: 10px 18px 0; padding: 8px 12px; background: var(--row);
+    border: 1px dashed var(--border); border-radius: 8px; font-size: 13px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .menubar-preview .chip {
+    background: #111116; border: 1px solid var(--border); border-radius: 6px;
+    padding: 3px 10px; font-weight: 600; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; max-width: 320px;
+  }
+  .menubar-preview .hint { color: var(--muted); font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  th {
+    text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); padding: 6px 12px; border-bottom: 1px solid var(--border);
+    font-weight: 600;
+  }
+  td { padding: 7px 12px; border-bottom: 1px solid #2f2f39; vertical-align: middle; }
+  tr.active td { background: var(--row-active); }
+  tr.active td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+  td.num { color: var(--muted); width: 28px; }
+  td.display { color: var(--muted); font-size: 12px; max-width: 150px; }
+  input.name {
+    width: 100%; background: #1a1a20; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 9px; font-size: 13px; outline: none;
+  }
+  input.name:focus { border-color: var(--accent); }
+  .emoji-btn {
+    background: #1a1a20; border: 1px solid var(--border); border-radius: 6px;
+    color: var(--text); font-size: 16px; padding: 4px 10px; cursor: pointer; min-width: 44px;
+  }
+  .emoji-btn:hover { border-color: var(--accent); }
+  .go-btn {
+    background: none; border: 1px solid var(--border); color: var(--muted);
+    border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 12px;
+  }
+  .go-btn:hover { color: var(--text); border-color: var(--accent); }
+  .badge {
+    display: inline-block; font-size: 10px; color: var(--accent); border: 1px solid var(--accent);
+    border-radius: 4px; padding: 0 5px; margin-left: 6px; vertical-align: 1px;
+  }
+  footer {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 18px; border-top: 1px solid var(--border);
+  }
+  footer .count { color: var(--muted); font-size: 12px; }
+  .done {
+    background: var(--accent); color: #10131c; border: none; border-radius: 8px;
+    padding: 7px 22px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .popover {
+    position: fixed; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.5);
+    display: none; z-index: 10; max-width: 300px;
+  }
+  .popover.open { display: block; }
+  .popover .grid { display: grid; grid-template-columns: repeat(7, 34px); gap: 4px; }
+  .popover .grid button {
+    background: none; border: none; font-size: 20px; cursor: pointer; border-radius: 6px;
+    padding: 3px 0;
+  }
+  .popover .grid button:hover { background: var(--row-active); }
+  .popover .clear { margin-top: 8px; width: 100%; }
+  .status { font-size: 12px; color: var(--muted); }
+  .status.err { color: #ff8a8a; }
+</style>
+</head>
+<body>
+<div class="window">
+  <header>
+    <h1>Rename Spaces</h1>
+    <div class="sub">Names and emoji follow your menu bar as you type. <span id="backend" class="status"></span></div>
+  </header>
+
+  <div class="menubar-preview">
+    <span class="hint">Menu bar shows</span>
+    <span class="chip" id="preview-chip">…</span>
+    <span class="hint" id="preview-where"></span>
+  </div>
+
+  <table>
+    <thead>
+      <tr><th>#</th><th>Display</th><th>Name</th><th>Emoji</th><th></th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <footer>
+    <span class="count" id="count">… spaces</span>
+    <span class="status" id="save-status"></span>
+    <button class="done" id="done-btn">Done</button>
+  </footer>
+</div>
+
+<div class="popover" id="emoji-pop">
+  <div class="grid" id="emoji-grid"></div>
+  <button class="go-btn clear" id="emoji-clear">Clear emoji</button>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let SNAP = null;
+let PRESETS = [];
+let popTarget = null; // desktop_id whose emoji popover is open
+let debounceTimer = null;
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+function displayNames() {
+  const map = {};
+  if (SNAP) for (const d of SNAP.displays) map[d.id] = d.name;
+  return map;
+}
+
+function render() {
+  if (!SNAP) return;
+  const rows = $("rows");
+  const names = displayNames();
+  const single = SNAP.displays.length <= 1;
+  rows.innerHTML = "";
+  for (const d of SNAP.desktops) {
+    const tr = document.createElement("tr");
+    if (d.active) tr.className = "active";
+    tr.innerHTML =
+      '<td class="num">' + (d.index + 1) + '</td>' +
+      '<td class="display">' + (single ? "" : escapeHtml(names[d.display_id] || d.display_id)) + '</td>' +
+      '<td><input class="name" data-id="' + d.id + '" value="' + escapeAttr(d.name) + '" maxlength="60" placeholder="Desktop ' + (d.index + 1) + '"></td>' +
+      '<td><button class="emoji-btn" data-id="' + d.id + '">' + (d.emoji || "🙂") + '</button></td>' +
+      '<td>' + (d.active ? '<span class="badge">you are here</span>' :
+        '<button class="go-btn" data-go="' + d.id + '">go →</button>') + '</td>';
+    rows.appendChild(tr);
+  }
+  $("count").textContent = SNAP.desktops.length + " spaces";
+  $("preview-chip").textContent = SNAP.menubar_label;
+  const cur = SNAP.desktops.find((d) => d.active);
+  $("preview-where").textContent = cur ? "on " + (names[cur.display_id] || "your desktop") : "";
+  $("backend").textContent = "backend: " + SNAP.backend;
+
+  for (const inp of rows.querySelectorAll("input.name")) {
+    inp.addEventListener("input", onNameInput);
+  }
+  for (const btn of rows.querySelectorAll(".emoji-btn")) {
+    btn.addEventListener("click", (e) => openPopover(e.currentTarget, btn.dataset.id));
+  }
+  for (const btn of rows.querySelectorAll(".go-btn")) {
+    btn.addEventListener("click", () => switchTo(btn.dataset.go));
+  }
+}
+
+function escapeHtml(s) {
+  return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function escapeAttr(s) { return escapeHtml(s); }
+
+function onNameInput(e) {
+  const id = e.target.dataset.id;
+  const value = e.target.value;
+  // optimistic local update of the preview chip
+  const d = SNAP.desktops.find((x) => x.id === id);
+  if (d) {
+    d.name = value;
+    updatePreview();
+  }
+  clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(() => postRename(id, { name: value }), 150);
+}
+
+function updatePreview() {
+  // mirror the server's label rules locally while typing
+  const active = SNAP.desktops.find((d) => d.active);
+  if (!active) return;
+  let label = (active.emoji ? active.emoji + " " : "") + active.name;
+  const max = (SNAP.settings && SNAP.settings.menubar_max_len) || 20;
+  const name = active.name.trim();
+  if (name.length > max) label = (active.emoji ? active.emoji + " " : "") + name.slice(0, max - 1).trimEnd() + "…";
+  $("preview-chip").textContent = label || "DeskNamer";
+}
+
+async function postRename(id, patch) {
+  try {
+    const body = Object.assign({ desktop_id: id }, patch);
+    const data = await api("/api/rename", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    SNAP = data.snapshot;
+    $("save-status").textContent = "saved";
+    $("save-status").className = "status";
+    setTimeout(() => { if ($("save-status").textContent === "saved") $("save-status").textContent = ""; }, 1200);
+    render();
+  } catch (err) {
+    $("save-status").textContent = String(err.message || err);
+    $("save-status").className = "status err";
+  }
+}
+
+function openPopover(btn, id) {
+  const pop = $("emoji-pop");
+  if (popTarget === id && pop.classList.contains("open")) {
+    pop.classList.remove("open");
+    popTarget = null;
+    return;
+  }
+  popTarget = id;
+  const rect = btn.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 310)) + "px";
+  pop.style.top = Math.min(rect.bottom + 6, window.innerHeight - 260) + "px";
+  pop.classList.add("open");
+}
+
+async function loadPresets() {
+  try {
+    const data = await api("/api/presets");
+    PRESETS = data.emojis || [];
+  } catch { PRESETS = []; }
+  const grid = $("emoji-grid");
+  grid.innerHTML = "";
+  for (const e of PRESETS) {
+    const b = document.createElement("button");
+    b.textContent = e;
+    b.addEventListener("click", () => pickEmoji(e));
+    grid.appendChild(b);
+  }
+}
+
+async function pickEmoji(emoji) {
+  if (!popTarget) return;
+  $("emoji-pop").classList.remove("open");
+  const id = popTarget;
+  popTarget = null;
+  await postRename(id, { emoji: emoji });
+}
+
+$("emoji-clear").addEventListener("click", async () => {
+  if (!popTarget) return;
+  const id = popTarget;
+  $("emoji-pop").classList.remove("open");
+  popTarget = null;
+  await postRename(id, { emoji: "" });
+});
+
+document.addEventListener("click", (e) => {
+  const pop = $("emoji-pop");
+  if (pop.classList.contains("open") && !pop.contains(e.target) && !e.target.classList.contains("emoji-btn")) {
+    pop.classList.remove("open");
+    popTarget = null;
+  }
+});
+
+async function switchTo(id) {
+  try {
+    const data = await api("/api/switch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ desktop_id: id }),
+    });
+    SNAP = data.snapshot;
+    render();
+  } catch (err) {
+    $("save-status").textContent = String(err.message || err);
+    $("save-status").className = "status err";
+  }
+}
+
+$("done-btn").addEventListener("click", () => { window.close(); window.focus(); });
+
+async function poll() {
+  try {
+    const data = await api("/api/snapshot");
+    // don't clobber a name the user is mid-typing in
+    const focused = document.activeElement;
+    const typing = focused && focused.classList && focused.classList.contains("name");
+    SNAP = data;
+    if (!typing) render();
+  } catch { /* server momentarily busy */ }
+  setTimeout(poll, 800);
+}
+
+(async function init() {
+  await loadPresets();
+  try { SNAP = await api("/api/snapshot"); render(); } catch (e) {
+    $("save-status").textContent = "cannot reach desknamer: " + e;
+    $("save-status").className = "status err";
+  }
+  poll();
+})();
+</script>
+</body>
+</html>
