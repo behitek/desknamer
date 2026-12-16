@@ -1,0 +1,4 @@
+/target
+*.corrupt-*
+/tmp/
+.DS_Store
