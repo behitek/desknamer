@@ -1,15 +1,24 @@
-//! Raw bindings to CoreFoundation (stable public C ABI) and the private
-//! CoreGraphics Spaces (CGS) API used by every desktop-naming utility.
+//! Runtime bindings for macOS Spaces.
 //!
-//! All *logic* lives in `macos_cgs.rs` (pure + fixture-tested); this module
-//! only moves bytes across the FFI boundary. The CF functions below are
-//! public API stable since macOS 10.0; the `_CGSManagedDisplay*` symbols are
-//! private-but-exported from CoreGraphics — they need no TCC permission,
-//! inject nothing, and don't touch SIP (same trust story as SpaceNamer's).
+//! **Why dlsym instead of link-time `extern`:** the private CGS/SkyLight
+//! symbols (`SLSCopyManagedDisplaySpaces`, `CGSManagedDisplaySetCurrentSpace`,
+//! …) are not in any public framework's export table on modern macOS —
+//! link-time declarations fail with "Undefined symbols". The pattern used by
+//! WhichSpace, Hammerspoon, yabai and others is
+//! `dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight")`
+//! + `dlsym`, degrading gracefully if Apple ever removes them.
+//!
+//! Trust story (same as SpaceNamer's): no TCC permission, nothing injected,
+//! SIP untouched — these are read/switch calls into the window server, not
+//! code injection.
+//!
+//! CoreFoundation functions, by contrast, are public and stable, so they are
+//! declared directly and used for CFArray/CFString/CFNumber handling.
 
 #![allow(dead_code)]
 
-use std::os::raw::{c_char, c_void};
+use std::ffi::{c_char, c_void};
+use std::sync::OnceLock;
 
 use serde_json::{Map, Value};
 
@@ -20,13 +29,14 @@ pub type CFStringRef = *const c_void;
 pub type CFNumberRef = *const c_void;
 pub type CFTypeID = usize;
 pub type CFIndex = isize;
-pub type CGSConnectionID = i32;
-/// CGS space ids are 64-bit in modern macOS.
-pub type CGSSpaceID = u64;
 
 pub const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 /// `kCFNumberFloat64Type` — CFNumberGetValue converts any numeric type to f64.
 pub const K_CF_NUMBER_FLOAT64_TYPE: i32 = 6;
+
+// ---------------------------------------------------------------------------
+// CoreFoundation (public, linkable)
+// ---------------------------------------------------------------------------
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
@@ -58,17 +68,8 @@ extern "C" {
     pub fn CFRelease(cf: CFTypeRef);
 }
 
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    pub fn CGSMainConnectionID() -> CGSConnectionID;
-    /// Per-display Spaces map: array of dicts `{Display: uuid, CurrentSpace: id, Spaces: [{id,…}]}`.
-    pub fn _CGSManagedDisplaySpaces(cid: CGSConnectionID) -> CFArrayRef;
-    /// Move `cid`'s focus to `space` on display `display` (uuid string).
-    pub fn _CGSManagedDisplaySetCurrentSpace(cid: CGSConnectionID, display: CFStringRef, space: CGSSpaceID);
-}
-
 // ---------------------------------------------------------------------------
-// CF → serde_json conversion (the only "logic" here: shape extraction)
+// CF → serde_json conversion
 // ---------------------------------------------------------------------------
 
 /// Convert any CF type to a JSON value. Strings/numbers/bools/arrays/dicts
@@ -128,8 +129,7 @@ pub unsafe fn cf_to_json(tp: CFTypeRef) -> Value {
     Value::Null
 }
 
-/// UTF-8 string from a CFStringRef (stack buffer for the common short case,
-/// heap for long strings).
+/// UTF-8 string from a CFStringRef (stack buffer for the common short case).
 ///
 /// # Safety
 /// `s` must be a valid non-null CFStringRef.
@@ -158,10 +158,102 @@ pub unsafe fn string_to_cf(s: &str) -> CFStringRef {
     CFStringCreateWithCString(std::ptr::null(), cstr.as_ptr(), K_CF_STRING_ENCODING_UTF8)
 }
 
+// ---------------------------------------------------------------------------
+// SkyLight/CGS private symbols — resolved at runtime via dlopen/dlsym
+// ---------------------------------------------------------------------------
+
+unsafe extern "C" {
+    fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+
+const RTLD_LAZY: i32 = 0x1;
+
+const SKYLIGHT: &[u8] = b"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight\0";
+const COREGRAPHICS: &[u8] = b"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics\0";
+
+pub type MainConnectionFn = unsafe extern "C" fn() -> i32;
+/// Returns a **retained** CFArray (+1) — the caller must CFRelease it.
+pub type CopyManagedDisplaySpacesFn = unsafe extern "C" fn(i32) -> CFArrayRef;
+pub type SetCurrentSpaceFn = unsafe extern "C" fn(i32, CFStringRef, u64);
+pub type GetCurrentSpaceFn = unsafe extern "C" fn(i32, CFStringRef) -> u64;
+
+pub struct SkySymbols {
+    pub main_connection: MainConnectionFn,
+    pub copy_managed_display_spaces: CopyManagedDisplaySpacesFn,
+    /// Optional: direct space switch (present on macOS 10.10 … Sequoia;
+    /// reported broken on the macOS 27 beta).
+    pub set_current_space: Option<SetCurrentSpaceFn>,
+    /// Optional: current space id per display (robustness cross-check).
+    pub get_current_space: Option<GetCurrentSpaceFn>,
+}
+
+fn dlsym_in(handle: *mut c_void, name: &[u8]) -> Option<*mut c_void> {
+    if handle.is_null() {
+        return None;
+    }
+    let mut buf = name.to_vec();
+    buf.push(0);
+    let ptr = unsafe { dlsym(handle, buf.as_ptr() as *const c_char) };
+    if ptr.is_null() {
+        None
+    } else {
+        Some(ptr)
+    }
+}
+
+fn find_sky(name: &[u8]) -> Option<*mut c_void> {
+    // SkyLight first (modern home of these symbols), then CoreGraphics
+    // (where the legacy `_CGSManagedDisplay*` names lived on older macOS).
+    static SKY: OnceLock<*mut c_void> = OnceLock::new();
+    static CG: OnceLock<*mut c_void> = OnceLock::new();
+    let sky = SKY.get_or_init(|| unsafe { dlopen(SKYLIGHT.as_ptr() as *const c_char, RTLD_LAZY) });
+    let cg = CG.get_or_init(|| unsafe { dlopen(COREGRAPHICS.as_ptr() as *const c_char, RTLD_LAZY) });
+    dlsym_in(*sky, name).or_else(|| dlsym_in(*cg, name))
+}
+
+/// Resolve the private Space symbols once. `None` when unavailable (e.g. a
+/// future macOS removes them) — callers degrade gracefully.
+pub fn symbols() -> Option<&'static SkySymbols> {
+    static SYMBOLS: OnceLock<Option<SkySymbols>> = OnceLock::new();
+    SYMBOLS
+        .get_or_init(|| {
+            let main = find_sky(b"CGSMainConnectionID")?;
+            let copy = find_sky(b"SLSCopyManagedDisplaySpaces")
+                .or_else(|| find_sky(b"CGSCopyManagedDisplaySpaces"))?;
+            let set = find_sky(b"CGSManagedDisplaySetCurrentSpace")
+                .or_else(|| find_sky(b"_CGSManagedDisplaySetCurrentSpace"));
+            let get = find_sky(b"CGSManagedDisplayGetCurrentSpace");
+            Some(SkySymbols {
+                main_connection: unsafe { std::mem::transmute::<*mut c_void, MainConnectionFn>(main) },
+                copy_managed_display_spaces: unsafe {
+                    std::mem::transmute::<*mut c_void, CopyManagedDisplaySpacesFn>(copy)
+                },
+                set_current_space: set
+                    .map(|p| unsafe { std::mem::transmute::<*mut c_void, SetCurrentSpaceFn>(p) }),
+                get_current_space: get
+                    .map(|p| unsafe { std::mem::transmute::<*mut c_void, GetCurrentSpaceFn>(p) }),
+            })
+        })
+        .as_ref()
+}
+
+/// Human-readable report of which symbols resolved (for `desknamer doctor`).
+pub fn symbols_report() -> String {
+    match symbols() {
+        Some(s) => format!(
+            "SkyLight/CGS: connection ✓, spaces ✓, switch {}{}",
+            if s.set_current_space.is_some() { "✓" } else { "✗" },
+            if s.get_current_space.is_some() { ", current-space ✓" } else { "" }
+        ),
+        None => "SkyLight/CGS: symbols unavailable (macOS removed them? — desktop switching disabled)".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    // The CF machinery itself can only run on macOS; the conversion logic
-    // that matters (shape parsing) is fixture-tested in macos_cgs.rs.
+    // The CF machinery itself only runs on macOS; the shape parsing that
+    // matters is fixture-tested in macos_spaces_parse.rs (runs everywhere).
     #[test]
     #[cfg(target_os = "macos")]
     fn smoke() {

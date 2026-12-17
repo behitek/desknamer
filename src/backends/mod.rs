@@ -13,6 +13,9 @@ pub mod x11;
 pub mod mac_cgs_ffi;
 #[cfg(target_os = "macos")]
 pub mod macos_cgs;
+/// Pure Spaces-response parser — not cfg-gated so its fixture tests run on
+/// every platform.
+pub mod macos_spaces_parse;
 
 pub use crate::core::backend::SimulatedBackend;
 

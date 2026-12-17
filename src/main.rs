@@ -195,7 +195,13 @@ fn doctor(args: &Args) -> Result<()> {
         }
     }
     #[cfg(target_os = "macos")]
-    println!("menu bar:      use `desknamer run` and look next to the clock");
+    {
+        println!(
+            "skylight:      {}",
+            desknamer::backends::mac_cgs_ffi::symbols_report()
+        );
+        println!("menu bar:      use `desknamer run` and look next to the clock");
+    }
 
     // stop the probe panel server
     let _ = server.stop();
