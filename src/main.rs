@@ -93,6 +93,16 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Doctor => doctor(&args),
+        Command::Icon { out, label } => {
+            let files = desknamer::tray::icon::write_iconset(&out, &label)
+                .map_err(|e| anyhow::anyhow!("iconset write failed: {}", e))?;
+            println!("wrote {} icon PNGs to {}/", files.len(), out.display());
+            for f in &files {
+                println!("  {}", f.display());
+            }
+            println!("next (on macOS): iconutil -c icns {} -o desknamer.icns", out.display());
+            Ok(())
+        }
         Command::Autostart(sub) => {
             match sub {
                 AutostartCmd::Enable => {

@@ -11,6 +11,7 @@ pub enum Command {
     Panel,
     Status,
     Doctor,
+    Icon { out: PathBuf, label: String },
     Autostart(AutostartCmd),
     Version,
     Help,
@@ -44,6 +45,8 @@ COMMANDS:
     panel                   Only serve the rename panel (no backend watching)
     status                  Print the current desktop + backend, then exit
     doctor                  Backend/panel/tray/autostart self-diagnostic
+    icon [--out DIR] [--label TEXT]
+                            Write the macOS .iconset PNGs (for iconutil/.icns)
     autostart <enable|disable|status>
                             Manage launch-at-login (XDG autostart / LaunchAgent)
     version                 Print version
@@ -64,6 +67,8 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut port: Option<u16> = None;
     let mut no_panel = false;
     let mut config: Option<PathBuf> = None;
+    let mut icon_out: Option<PathBuf> = None;
+    let mut icon_label: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
 
     let mut argv = argv.peekable();
@@ -84,6 +89,14 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                 let v = argv.next().ok_or("--config needs a value")?;
                 config = Some(PathBuf::from(v));
             }
+            "--out" => {
+                let v = argv.next().ok_or("--out needs a value")?;
+                icon_out = Some(PathBuf::from(v));
+            }
+            "--label" => {
+                let v = argv.next().ok_or("--label needs a value")?;
+                icon_label = Some(v);
+            }
             other if other.starts_with('-') => return Err(format!("unknown option '{}'", other)),
             _ => positional.push(arg),
         }
@@ -96,6 +109,10 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         Some("panel") => Command::Panel,
         Some("status") => Command::Status,
         Some("doctor") => Command::Doctor,
+        Some("icon") => Command::Icon {
+            out: icon_out.unwrap_or_else(|| PathBuf::from("desknamer.iconset")),
+            label: icon_label.unwrap_or_else(|| "DeskNamer".to_string()),
+        },
         Some("version") => Command::Version,
         Some("help") => Command::Help,
         Some("autostart") => {
@@ -162,6 +179,26 @@ mod tests {
         assert!(parse_str("--backend windows").unwrap_err().contains("unknown backend"));
         assert!(parse_str("--port abc").unwrap_err().contains("bad port"));
         assert!(parse_str("--backend").unwrap_err().contains("needs a value"));
+    }
+
+    #[test]
+    fn icon_command_flags() {
+        let a = parse_str("icon --out /tmp/ics --label \"DeskNamer\"").unwrap();
+        match a.command {
+            Command::Icon { out, label } => {
+                assert_eq!(out, PathBuf::from("/tmp/ics"));
+                assert_eq!(label, "\"DeskNamer\""); // quotes are literal (no shell here)
+            }
+            _ => panic!("expected Icon"),
+        }
+        let a = parse_str("icon").unwrap();
+        match a.command {
+            Command::Icon { out, label } => {
+                assert_eq!(out, PathBuf::from("desknamer.iconset"));
+                assert_eq!(label, "DeskNamer");
+            }
+            _ => panic!("expected Icon"),
+        }
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! for the menu).
 //!
 //! Compiled only on macOS (`cfg(target_os = "macos")` in lib.rs); the macOS
-//! target is built by `.github/workflows/ci.yml` on `macos-latest`.
+//! target is built by `.github/workflows/ci.yml` and `release.yml` on
+//! `macos-latest` (Apple silicon).
 //!
 //! Behaviour mirrors the SpaceNamer menu:
 //! * the status item shows the current desktop's `emoji name` as its title
@@ -13,8 +14,9 @@
 //! * "Rename Spaces…" opens the shared web panel, "Launch at Login" toggles
 //!   the LaunchAgent, "Quit" exits.
 //!
-//! tray-icon requires the tray to be created on the main thread (AppKit run
-//! loop) — `run()` is called from `main`.
+//! tray-icon requires an event loop on the main thread (AppKit), so this
+//! module runs `CFRunLoopRun()` on the main thread after building the item.
+//! Menu clicks arrive on muda's channel and are handled on a worker thread.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +30,13 @@ use crate::core::app::DeskNamerApp;
 use crate::tray::icon::render_tile_icon;
 
 const ICON_SIZE: u32 = 44; // 22pt @2x
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    /// Runs the main thread's run loop forever (AppKit event delivery).
+    fn CFRunLoopRun();
+}
 
 #[derive(Clone)]
 enum MenuAction {
@@ -44,13 +53,17 @@ pub fn run(app: Arc<DeskNamerApp>, panel_url: Option<String>) -> anyhow::Result<
     let icon = build_icon(&model.menubar_label)?;
     let (menu, actions) = build_menu_with_actions(&app);
 
-    let tray = TrayIconBuilder::new()
-        .with_icon(icon)
-        .with_menu(Box::new(menu))
-        .with_title(model.menubar_label.as_str())
-        .with_tooltip(model.menubar_label.as_str())
-        .build()
-        .context("build NSStatusItem (main thread required)")?;
+    // Arc<TrayIcon>: cheap to clone into the change callback; dropping the
+    // last Arc removes the status item.
+    let tray = Arc::new(
+        TrayIconBuilder::new()
+            .with_icon(icon)
+            .with_menu(Box::new(menu))
+            .with_title(model.menubar_label.as_str())
+            .with_tooltip(model.menubar_label.as_str())
+            .build()
+            .context("build NSStatusItem (must run on the main thread)")?,
+    );
 
     // Workspace changed → refresh title, tooltip and menu.
     {
@@ -65,7 +78,7 @@ pub fn run(app: Arc<DeskNamerApp>, panel_url: Option<String>) -> anyhow::Result<
         }));
     }
 
-    // Menu clicks arrive on muda's event channel.
+    // Menu clicks arrive on muda's event channel (worker thread).
     let quit_flag = Arc::new(AtomicBool::new(false));
     {
         let quit_flag = quit_flag.clone();
@@ -78,11 +91,8 @@ pub fn run(app: Arc<DeskNamerApp>, panel_url: Option<String>) -> anyhow::Result<
                     Ok(e) => e,
                     Err(_) => continue,
                 };
-                let n = match event.id {
-                    tray_icon::menu::MenuId::Custom(tray_icon::menu::NumericMenuId(n)) => n,
-                    _ => continue,
-                };
-                let action = match actions.get(&n) {
+                // MenuEvent.id is a MenuId(String); we key actions by its text.
+                let action = match actions.get(event.id.as_ref()) {
                     Some(a) => a.clone(),
                     None => continue,
                 };
@@ -103,14 +113,14 @@ pub fn run(app: Arc<DeskNamerApp>, panel_url: Option<String>) -> anyhow::Result<
                 }
             }
             app2.stop();
+            std::process::exit(0);
         });
     }
 
-    // Keep the main thread (and the AppKit run loop) alive.
-    while !quit_flag.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(250));
+    // Run the AppKit main run loop; exits only via process::exit (Quit).
+    unsafe {
+        CFRunLoopRun();
     }
-    app.stop();
     Ok(())
 }
 
@@ -125,20 +135,23 @@ fn build_icon(label: &str) -> anyhow::Result<tray_icon::Icon> {
     Ok(tray_icon::Icon::from_rgba(rgba, w as u32, h as u32)?)
 }
 
+/// Build the menu + the id→action map. Ids are small integers rendered as
+/// strings (muda's MenuId is a String newtype); Quit has no id (it uses the
+/// standard quit behaviour + the worker thread watching for app shutdown).
 fn build_menu_with_actions(
     app: &DeskNamerApp,
-) -> (tray_icon::menu::Menu, HashMap<u64, MenuAction>) {
-    use tray_icon::menu::{Menu, MenuId, MenuItem, NumericMenuId, PredefinedMenuItem};
+) -> (tray_icon::menu::Menu, HashMap<String, MenuAction>) {
+    use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
 
     let menu = Menu::new();
-    let mut actions: HashMap<u64, MenuAction> = HashMap::new();
+    let mut actions: HashMap<String, MenuAction> = HashMap::new();
     let mut next_id: u64 = 1;
 
     let model = app.menu_model();
     for section in &model.sections {
         if let Some(disp) = &section.display {
             // Disabled row acts as a section header.
-            let header = MenuItem::new(format!("— {} —", disp.name), false);
+            let header = MenuItem::new(format!("— {} —", disp.name), false, None);
             let _ = menu.append(&header);
         }
         for item in &section.items {
@@ -147,31 +160,28 @@ fn build_menu_with_actions(
             } else {
                 item.label.clone()
             };
-            let id = NumericMenuId(next_id);
+            let mi = MenuItem::with_id(next_id, label, true, None);
+            actions.insert(next_id.to_string(), MenuAction::Switch(item.desktop_id.clone()));
             next_id += 1;
-            let mi = MenuItem::with_id(MenuId::Custom(id), label, true, None::<&str>);
-            actions.insert(id.0, MenuAction::Switch(item.desktop_id.clone()));
             let _ = menu.append(&mi);
         }
     }
     let _ = menu.append(&PredefinedMenuItem::separator());
 
-    let rename_id = NumericMenuId(next_id);
+    let rename = MenuItem::with_id(next_id, model.rename_caption.clone(), true, None);
+    actions.insert(next_id.to_string(), MenuAction::OpenPanel);
     next_id += 1;
-    let rename = MenuItem::with_id(MenuId::Custom(rename_id), model.rename_caption.clone(), true, None::<&str>);
-    actions.insert(rename_id.0, MenuAction::OpenPanel);
     let _ = menu.append(&rename);
 
-    let auto_id = NumericMenuId(next_id);
-    next_id += 1;
     let launch = app.store().settings().launch_at_login;
     let auto_label = if launch { "✓ Launch at Login" } else { "Launch at Login" };
-    let auto = MenuItem::with_id(MenuId::Custom(auto_id), auto_label, true, None::<&str>);
-    actions.insert(auto_id.0, MenuAction::ToggleAutostart);
+    let auto = MenuItem::with_id(next_id, auto_label, true, None);
+    actions.insert(next_id.to_string(), MenuAction::ToggleAutostart);
+    next_id += 1;
     let _ = menu.append(&auto);
 
     let _ = menu.append(&PredefinedMenuItem::separator());
-    let quit = MenuItem::new("Quit DeskNamer", true);
+    let quit = MenuItem::new("Quit DeskNamer", true, None);
     let _ = menu.append(&quit);
 
     (menu, actions)

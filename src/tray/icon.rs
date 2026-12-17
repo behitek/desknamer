@@ -149,6 +149,60 @@ pub fn render_tile_icon(label: &str, size: u32) -> RgbaIcon {
     icon
 }
 
+/// Write a macOS `.iconset` (the PNG set `iconutil` consumes to build .icns).
+///
+/// Filenames follow Apple's iconset conventions:
+/// `icon_16x16.png`, `icon_16x16@2x.png` (32px), `icon_32x32.png`, …,
+/// `icon_512x512@2x.png` (1024px). Returns the written paths.
+pub fn write_iconset(dir: &std::path::Path, label: &str) -> std::io::Result<Vec<std::path::PathBuf>> {
+    use image::{ColorType, ImageReader};
+    use std::io::Write;
+
+    let specs: &[(&str, u32)] = &[
+        ("icon_16x16.png", 16),
+        ("icon_16x16@2x.png", 32),
+        ("icon_32x32.png", 32),
+        ("icon_32x32@2x.png", 64),
+        ("icon_128x128.png", 128),
+        ("icon_128x128@2x.png", 256),
+        ("icon_256x256.png", 256),
+        ("icon_256x256@2x.png", 512),
+        ("icon_512x512.png", 512),
+        ("icon_512x512@2x.png", 1024),
+    ];
+    std::fs::create_dir_all(dir)?;
+    let mut written = Vec::new();
+    for (name, size) in specs {
+        let icon = render_tile_icon(label, *size);
+        // render_tile_icon is native 0xAARRGGBB (memory B,G,R,A); PNG wants R,G,B,A.
+        let mut rgba = Vec::with_capacity(icon.rgba.len());
+        for px in icon.rgba.chunks_exact(4) {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        let path = dir.join(name);
+        let mut file = std::fs::File::create(&path)?;
+        let encoder = image::codecs::png::PngEncoder::new(&mut file);
+        image::ImageEncoder::write_image(
+            encoder,
+            &rgba,
+            *size,
+            *size,
+            ColorType::Rgba8.into(),
+        )
+        .map_err(|e| std::io::Error::other(format!("png encode {}: {}", name, e)))?;
+        written.push(path);
+    }
+    // sanity: every file is a valid PNG of the expected size
+    for (name, size) in specs {
+        let path = dir.join(name);
+        let reader = ImageReader::open(&path)?.with_guessed_format()?;
+        let dims = reader.decode().map(|img| (img.width(), img.height()))
+            .map_err(|e| std::io::Error::other(format!("png decode {}: {}", name, e)))?;
+        debug_assert_eq!(dims, (*size, *size));
+    }
+    Ok(written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +247,21 @@ mod tests {
     fn small_sizes_do_not_panic() {
         let _ = render_tile_icon("tiny", 8);
         let _ = render_tile_icon("", 1); // clamped to 8
+    }
+
+    #[test]
+    fn iconset_writes_valid_pngs() {
+        let dir = std::env::temp_dir().join(format!("desknamer-iconset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = write_iconset(&dir, "DeskNamer").unwrap();
+        assert_eq!(files.len(), 10);
+        // PNG magic
+        for f in &files {
+            let bytes = std::fs::read(f).unwrap();
+            assert_eq!(&bytes[..4], &[0x89, b'P', b'N', b'G'], "{} is not a PNG", f.display());
+        }
+        assert!(dir.join("icon_16x16.png").exists());
+        assert!(dir.join("icon_512x512@2x.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

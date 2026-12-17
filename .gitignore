@@ -1,4 +1,5 @@
 /target
+/dist
 *.corrupt-*
 /tmp/
 .DS_Store

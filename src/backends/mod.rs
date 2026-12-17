@@ -98,6 +98,12 @@ fn linux_backend(which: &str) -> Result<Arc<dyn WorkspaceBackend>, String> {
     }
 }
 
+/// X11/GNOME backends don't exist on other platforms.
+#[cfg(not(target_os = "linux"))]
+fn linux_backend(_which: &str) -> Result<Arc<dyn WorkspaceBackend>, String> {
+    Err("X11/GNOME backends only exist on Linux".to_string())
+}
+
 #[cfg(target_os = "macos")]
 fn macos_backend() -> Result<Arc<dyn WorkspaceBackend>, String> {
     let be = macos_cgs::MacosBackend::new()?;

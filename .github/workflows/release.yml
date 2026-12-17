@@ -1,0 +1,76 @@
+name: release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos-dmg:
+    name: macOS DMG (Apple silicon)
+    runs-on: macos-latest # arm64 runner = Apple silicon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Toolchain evidence
+        run: |
+          uname -m
+          rustc -vV | head -2
+          sysctl -n machdep.cpu.brand_string || true
+
+      - name: Build (release)
+        run: cargo build --release --verbose
+
+      - name: Test
+        run: cargo test --verbose
+
+      - name: Package .app + .dmg
+        run: bash scripts/package-mac.sh
+
+      - name: Binary evidence (Mach-O arch)
+        run: |
+          file dist/DeskNamer.app/Contents/MacOS/desknamer
+          lipo -info dist/DeskNamer.app/Contents/MacOS/desknamer || true
+          ls -la dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeskNamer-macOS-apple-silicon-dmg
+          path: dist/*.dmg
+
+  ubuntu-binary:
+    name: Ubuntu x86_64 binary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install dbus-run-session if missing
+        run: |
+          command -v dbus-run-session >/dev/null 2>&1 || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq dbus-x11
+          }
+
+      - name: Build (release)
+        run: cargo build --release --verbose
+
+      - name: Test
+        run: cargo test --verbose
+
+      - name: Stage binary
+        run: |
+          mkdir -p dist
+          cp target/release/desknamer dist/desknamer-linux-x86_64
+          file dist/desknamer-linux-x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeskNamer-linux-x86_64
+          path: dist/desknamer-linux-x86_64
