@@ -263,6 +263,8 @@ pub fn symbols_report() -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     // The CF machinery itself only runs on macOS; the shape parsing that
     // matters is fixture-tested in macos_spaces_parse.rs (runs everywhere).
     #[test]
