@@ -156,7 +156,6 @@ pub fn render_tile_icon(label: &str, size: u32) -> RgbaIcon {
 /// `icon_512x512@2x.png` (1024px). Returns the written paths.
 pub fn write_iconset(dir: &std::path::Path, label: &str) -> std::io::Result<Vec<std::path::PathBuf>> {
     use image::{ColorType, ImageReader};
-    use std::io::Write;
 
     let specs: &[(&str, u32)] = &[
         ("icon_16x16.png", 16),

@@ -34,8 +34,11 @@ const ICON_SIZE: u32 = 44; // 22pt @2x
 #[cfg(target_os = "macos")]
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
-    /// Runs the main thread's run loop forever (AppKit event delivery).
-    fn CFRunLoopRun();
+    /// Runs the main thread's run loop for up to `seconds`, delivering AppKit
+    /// events (status-item clicks, menu tracking). Returns a run-result code.
+    fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, return_after_source: bool) -> i32;
+    /// `CF_EXPORT const CFStringRef kCFRunLoopDefaultMode` (CFRunLoop.h).
+    static kCFRunLoopDefaultMode: *const c_void;
 }
 
 #[derive(Clone)]
@@ -43,6 +46,7 @@ enum MenuAction {
     Switch(String),
     OpenPanel,
     ToggleAutostart,
+    Quit,
 }
 
 pub fn run(app: Arc<DeskNamerApp>, panel_url: Option<String>) -> anyhow::Result<()> {
@@ -53,40 +57,33 @@ pub fn run(app: Arc<DeskNamerApp>, panel_url: Option<String>) -> anyhow::Result<
     let icon = build_icon(&model.menubar_label)?;
     let (menu, actions) = build_menu_with_actions(&app);
 
-    // Arc<TrayIcon>: cheap to clone into the change callback; dropping the
-    // last Arc removes the status item.
-    let tray = Arc::new(
-        TrayIconBuilder::new()
-            .with_icon(icon)
-            .with_menu(Box::new(menu))
-            .with_title(model.menubar_label.as_str())
-            .with_tooltip(model.menubar_label.as_str())
-            .build()
-            .context("build NSStatusItem (must run on the main thread)")?,
-    );
+    // TrayIcon is !Send/!Sync (Rc<RefCell> inside) — it must stay on the main
+    // thread. Changes signalled from the poll thread only set a dirty flag;
+    // the main loop below does the actual refresh.
+    let tray = TrayIconBuilder::new()
+        .with_icon(icon)
+        .with_menu(Box::new(menu))
+        .with_title(model.menubar_label.as_str())
+        .with_tooltip(model.menubar_label.as_str())
+        .build()
+        .context("build NSStatusItem (must run on the main thread)")?;
 
-    // Workspace changed → refresh title, tooltip and menu.
+    let dirty = Arc::new(AtomicBool::new(false));
     {
-        let app2 = app.clone();
-        let tray2 = tray.clone();
+        let d = dirty.clone();
         app.on_change(Arc::new(move || {
-            let model = app2.menu_model();
-            tray2.set_title(Some(model.menubar_label.as_str()));
-            let _ = tray2.set_tooltip(Some(model.menubar_label.as_str()));
-            let (new_menu, _actions) = build_menu_with_actions(&app2);
-            let _ = tray2.set_menu(Some(Box::new(new_menu)));
+            d.store(true, Ordering::SeqCst);
         }));
     }
 
-    // Menu clicks arrive on muda's event channel (worker thread).
-    let quit_flag = Arc::new(AtomicBool::new(false));
+    // Menu clicks arrive on muda's event channel (worker thread; it never
+    // touches the TrayIcon, only the app).
     {
-        let quit_flag = quit_flag.clone();
         let app2 = app.clone();
         let panel_url = panel_url.clone();
         let actions = Arc::new(actions);
         std::thread::spawn(move || {
-            while !quit_flag.load(Ordering::SeqCst) {
+            loop {
                 let event = match MenuEvent::receiver().recv_timeout(Duration::from_millis(200)) {
                     Ok(e) => e,
                     Err(_) => continue,
@@ -110,18 +107,30 @@ pub fn run(app: Arc<DeskNamerApp>, panel_url: Option<String>) -> anyhow::Result<
                         let _ = autostart::set_enabled(!current);
                         app2.store().set_launch_at_login(!current);
                     }
+                    MenuAction::Quit => {
+                        app2.stop();
+                        std::process::exit(0);
+                    }
                 }
             }
-            app2.stop();
-            std::process::exit(0);
         });
     }
 
-    // Run the AppKit main run loop; exits only via process::exit (Quit).
-    unsafe {
-        CFRunLoopRun();
+    // Main loop: drive AppKit's run loop in 50 ms slices and refresh the
+    // status item whenever the workspace changed. Exits only via the process
+    // (the Quit menu action ends it).
+    loop {
+        unsafe {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+        }
+        if dirty.swap(false, Ordering::SeqCst) {
+            let model = app.menu_model();
+            tray.set_title(Some(model.menubar_label.as_str()));
+            let _ = tray.set_tooltip(Some(model.menubar_label.as_str()));
+            let (new_menu, _actions) = build_menu_with_actions(&app);
+            let _ = tray.set_menu(Some(Box::new(new_menu)));
+        }
     }
-    Ok(())
 }
 
 fn build_icon(label: &str) -> anyhow::Result<tray_icon::Icon> {
@@ -136,8 +145,8 @@ fn build_icon(label: &str) -> anyhow::Result<tray_icon::Icon> {
 }
 
 /// Build the menu + the id→action map. Ids are small integers rendered as
-/// strings (muda's MenuId is a String newtype); Quit has no id (it uses the
-/// standard quit behaviour + the worker thread watching for app shutdown).
+/// strings (muda's MenuId is a String newtype); the worker thread matches
+/// `MenuEvent.id.as_ref()` against them.
 fn build_menu_with_actions(
     app: &DeskNamerApp,
 ) -> (tray_icon::menu::Menu, HashMap<String, MenuAction>) {
@@ -181,7 +190,8 @@ fn build_menu_with_actions(
     let _ = menu.append(&auto);
 
     let _ = menu.append(&PredefinedMenuItem::separator());
-    let quit = MenuItem::new("Quit DeskNamer", true, None);
+    let quit = MenuItem::with_id(next_id, "Quit DeskNamer", true, None);
+    actions.insert(next_id.to_string(), MenuAction::Quit);
     let _ = menu.append(&quit);
 
     (menu, actions)

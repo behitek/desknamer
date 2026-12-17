@@ -141,13 +141,14 @@ pub fn parse_managed_display_spaces(value: &Value) -> WorkspaceSnapshot {
         });
     }
 
+    let active_display_id = displays.first().map(|d| d.id.clone());
     WorkspaceSnapshot {
         displays,
         desktops,
         current_by_display,
         // The focused display needs NSWorkspace.activeSpace to determine;
         // default to the first (built-in) display.
-        active_display_id: displays.first().map(|d| d.id.clone()),
+        active_display_id,
         ts: now_secs(),
     }
 }
