@@ -163,7 +163,9 @@ function render() {
   }
   $("count").textContent = SNAP.desktops.length + " spaces";
   $("preview-chip").textContent = SNAP.menubar_label;
-  const cur = SNAP.desktops.find((d) => d.active);
+  // the chip's "on …" must name the display of the *active* display's desktop
+  const curId = SNAP.current_by_display[SNAP.active_display_id];
+  const cur = SNAP.desktops.find((d) => d.id === curId);
   $("preview-where").textContent = cur ? "on " + (names[cur.display_id] || "your desktop") : "";
   $("backend").textContent = "backend: " + SNAP.backend;
 

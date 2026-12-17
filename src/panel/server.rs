@@ -72,7 +72,10 @@ pub fn panel_snapshot(app: &DeskNamerApp) -> Value {
         .desktops
         .iter()
         .map(|d| {
-            let name = app.store().name_for(&d.id, d.index);
+            // Stored (raw) name — empty when never renamed, so the panel's
+            // input shows a placeholder instead of pre-filling "Desktop N".
+            // The effective name (with default) lives in menubar_label etc.
+            let name = app.store().entry(&d.id).name;
             let emoji = app.store().emoji_for(&d.id);
             let active = snap
                 .current_by_display

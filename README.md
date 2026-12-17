@@ -7,6 +7,13 @@ one tray/menu-bar utility that puts a **name + emoji for every virtual desktop**
 menu bar, lets you **rename them from a panel**, and **switches to any of them in one
 click** — with per-display grouping, launch-at-login, and no special OS permissions.
 
+![DeskNamer renaming and switching desktops live](assets/demo.gif)
+
+*Real capture, no mockups: a headless browser driving the actual rename panel — every
+keystroke, emoji pick and switch goes through the app's live HTTP API, and the "Menu bar
+shows" chip is the app's real menu-bar label. 12 s loop · [HD video (MP4)](assets/demo.mp4) ·
+[static screenshot](assets/panel.png)*
+
 ```
 📬 Email  Sat 9:41 AM          ← the menu bar always shows where you are
 ─────────────────────
