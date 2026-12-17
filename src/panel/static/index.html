@@ -202,7 +202,8 @@ function updatePreview() {
   // mirror the server's label rules locally while typing
   const active = SNAP.desktops.find((d) => d.active);
   if (!active) return;
-  let label = (active.emoji ? active.emoji + " " : "") + active.name;
+  const base = active.name || active.display_name || "";
+  let label = (active.emoji ? active.emoji + " " : "") + base;
   const max = (SNAP.settings && SNAP.settings.menubar_max_len) || 20;
   const name = active.name.trim();
   if (name.length > max) label = (active.emoji ? active.emoji + " " : "") + name.slice(0, max - 1).trimEnd() + "…";

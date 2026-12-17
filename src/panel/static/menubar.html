@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeskNamer — menu bar</title>
+<style>
+  :root {
+    --bar: #1b1b1f; --menu: #26262b; --hover: #3a3a44; --text: #e8e8ee;
+    --muted: #9a9aa8; --accent: #7aa2ff; --sep: #3a3a44;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: linear-gradient(160deg, #23232b 0%, #17171c 60%, #101014 100%);
+    color: var(--text);
+    font: 13px/1.4 -apple-system, "Segoe UI", "Noto Sans", Ubuntu, sans-serif;
+  }
+  /* --- the menu-bar strip ------------------------------------------------ */
+  #bar {
+    position: fixed; top: 0; left: 0; right: 0; height: 30px;
+    background: rgba(10, 10, 12, 0.92); backdrop-filter: blur(8px);
+    display: flex; align-items: center; padding: 0 12px; gap: 8px;
+    border-bottom: 1px solid #000; cursor: default; z-index: 5;
+  }
+  #bar .item {
+    display: flex; align-items: center; gap: 7px; padding: 3px 9px;
+    border-radius: 5px; font-weight: 500; white-space: nowrap;
+  }
+  #bar .item:hover { background: rgba(255, 255, 255, 0.12); }
+  #bar img { width: 17px; height: 17px; display: block; }
+  #bar .right { margin-left: auto; color: var(--muted); display: flex; gap: 14px; }
+  /* --- the dropdown menu -------------------------------------------------- */
+  #menu {
+    position: fixed; top: 34px; left: 10px; min-width: 250px;
+    background: var(--menu); border: 1px solid #000; border-radius: 9px;
+    padding: 5px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+    display: none; z-index: 6;
+  }
+  #menu.open { display: block; }
+  #menu .head {
+    color: var(--muted); padding: 5px 10px 3px; font-size: 11px;
+    text-transform: uppercase; letter-spacing: 0.05em;
+  }
+  #menu .row {
+    display: flex; align-items: center; gap: 8px; padding: 5px 10px;
+    border-radius: 5px; cursor: pointer; white-space: nowrap;
+  }
+  #menu .row:hover { background: var(--hover); }
+  #menu .row .check { width: 13px; text-align: center; color: var(--accent); }
+  #menu .row.disabled { color: var(--muted); cursor: default; }
+  #menu .row.disabled:hover { background: none; }
+  #menu .sep { height: 1px; background: var(--sep); margin: 4px 8px; }
+  #toast {
+    position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%);
+    background: var(--menu); border: 1px solid var(--sep); border-radius: 8px;
+    padding: 8px 16px; color: var(--muted); display: none; z-index: 9;
+  }
+  #hint {
+    position: fixed; bottom: 14px; left: 14px; color: #62626e; font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div id="bar">
+  <div class="item" id="bar-item">
+    <img id="bar-icon" alt="" src="/api/icon?label=DeskNamer&size=44">
+    <span id="bar-label">…</span>
+  </div>
+  <div class="right"><span id="clock"></span></div>
+</div>
+
+<div id="menu"></div>
+<div id="toast"></div>
+<div id="hint">click the menu-bar item — the menu below is the app's live menu model; switching is real</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let SNAP = null;
+let lastJson = "";
+let open = false;
+
+const MAXLEN = () => (SNAP && SNAP.settings && SNAP.settings.menubar_max_len) || 20;
+function trunc(name) {
+  name = (name || "").trim();
+  const m = MAXLEN();
+  return name.length > m ? name.slice(0, m - 1).trimEnd() + "…" : name;
+}
+function labelOf(d) {
+  // display_name = effective name (defaults to "Desktop N"); name = stored
+  // raw name (empty until renamed — the panel input uses that + placeholder).
+  const t = trunc(d.display_name || d.name);
+  return d.emoji ? d.emoji + " " + t : t || "DeskNamer";
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.style.display = "block";
+  clearTimeout(toast._h);
+  toast._h = setTimeout(() => (t.style.display = "none"), 1800);
+}
+
+function buildMenu() {
+  if (!SNAP) return;
+  const menu = $("menu");
+  menu.innerHTML = "";
+  const names = {};
+  for (const d of SNAP.displays) names[d.id] = d.name;
+  const multi = SNAP.displays.length > 1;
+
+  const addRow = (label, opts) => {
+    const row = document.createElement("div");
+    row.className = "row" + (opts && opts.disabled ? " disabled" : "");
+    const check = document.createElement("span");
+    check.className = "check";
+    check.textContent = opts && opts.checked ? "✓" : "";
+    const text = document.createElement("span");
+    text.textContent = label;
+    row.appendChild(check);
+    row.appendChild(text);
+    if (opts && opts.onClick) row.addEventListener("click", opts.onClick);
+    menu.appendChild(row);
+  };
+  const addSep = () => {
+    const s = document.createElement("div");
+    s.className = "sep";
+    menu.appendChild(s);
+  };
+
+  for (const disp of SNAP.displays) {
+    if (multi) {
+      const h = document.createElement("div");
+      h.className = "head";
+      h.textContent = disp.name;
+      menu.appendChild(h);
+    }
+    for (const d of SNAP.desktops.filter((x) => x.display_id === disp.id)) {
+      addRow(labelOf(d), {
+        checked: d.active,
+        onClick: () => switchTo(d.id),
+      });
+    }
+  }
+  addSep();
+  addRow(SNAP.rename_caption || "Rename Spaces…", { onClick: () => (location.href = "/") });
+  addRow(
+    (SNAP.settings && SNAP.settings.launch_at_login ? "✓ " : "") + "Launch at Login",
+    { onClick: toggleAutostart }
+  );
+  addSep();
+  addRow("Quit DeskNamer", { onClick: () => toast("Quit is disabled in this demo capture — the app stays alive.") });
+}
+
+async function switchTo(id) {
+  try {
+    await api("/api/switch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ desktop_id: id }),
+    });
+    closeMenu();
+    await refresh();
+  } catch (e) { toast(String(e.message || e)); }
+}
+
+async function toggleAutostart() {
+  try {
+    const on = !(SNAP.settings && SNAP.settings.launch_at_login);
+    await api("/api/autostart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on }),
+    });
+    await refresh();
+  } catch (e) { toast(String(e.message || e)); }
+}
+
+function closeMenu() { open = false; $("menu").classList.remove("open"); }
+$("bar-item").addEventListener("click", (e) => {
+  e.stopPropagation();
+  open = !open;
+  $("menu").classList.toggle("open", open);
+  if (open) buildMenu();
+});
+document.addEventListener("click", (e) => {
+  if (!$("menu").contains(e.target)) closeMenu();
+});
+
+function renderBar() {
+  if (!SNAP) return;
+  $("bar-label").textContent = SNAP.menubar_label;
+  $("bar-icon").src = "/api/icon?label=" + encodeURIComponent(SNAP.menubar_label) + "&size=44";
+}
+
+async function refresh() {
+  try {
+    const data = await api("/api/snapshot");
+    data.rename_caption = "Rename Spaces…";
+    SNAP = data;
+    renderBar();
+    const j = JSON.stringify(data);
+    if (j !== lastJson) {
+      lastJson = j;
+      if (open) buildMenu();
+    }
+  } catch (e) { /* app momentarily busy */ }
+}
+
+function tickClock() {
+  const d = new Date();
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  $("clock").textContent = days[d.getDay()] + " " + hh + ":" + mm;
+}
+
+setInterval(tickClock, 1000);
+tickClock();
+refresh();
+setInterval(refresh, 400);
+</script>
+</body>
+</html>

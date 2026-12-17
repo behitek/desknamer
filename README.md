@@ -7,11 +7,16 @@ one tray/menu-bar utility that puts a **name + emoji for every virtual desktop**
 menu bar, lets you **rename them from a panel**, and **switches to any of them in one
 click** — with per-display grouping, launch-at-login, and no special OS permissions.
 
-![DeskNamer renaming and switching desktops live](assets/demo.gif)
+![DeskNamer: menu bar → menu → one-click switch → rename → switch](assets/demo.gif)
 
-*Real capture, no mockups: a headless browser driving the actual rename panel — every
-keystroke, emoji pick and switch goes through the app's live HTTP API, and the "Menu bar
-shows" chip is the app's real menu-bar label. 12 s loop · [HD video (MP4)](assets/demo.mp4) ·
+*Real capture, no mockups — the whole story in 16 s: the menu-bar item shows the current
+desktop; opening the menu lists every desktop grouped per display with ✓ on the active
+one; clicking a name switches for real and the label follows; "Rename Spaces…" opens the
+panel where names + emoji are typed (every keystroke goes through the app's live HTTP API).
+The strip/menu are rendered from the app's live state — icon pixels come from the app's own
+icon generator, labels & checkmarks from its live menu model, switching from its real API;
+on Linux the app exports the same menu over D-Bus as a `StatusNotifierItem` +
+`com.canonical.dbusmenu` (see the live tests below). 16 s loop · [HD video (MP4)](assets/demo.mp4) ·
 [static screenshot](assets/panel.png)*
 
 ```
