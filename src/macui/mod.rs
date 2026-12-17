@@ -19,6 +19,7 @@
 //! Menu clicks arrive on muda's channel and are handled on a worker thread.
 
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
