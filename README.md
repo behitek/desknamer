@@ -39,8 +39,9 @@ native on each.
 
 ### macOS installer (Apple silicon / M-chip)
 
-Every push to `main` (and any `v*` tag) builds the installer automatically via
-GitHub Actions on an **arm64 (Apple silicon) runner**:
+Repository: **https://github.com/behitek/desknamer** — every push to `master`
+(and any `v*` tag) builds the installer automatically via GitHub Actions on an
+**arm64 (Apple silicon) runner**:
 
 1. Open the repo → **Actions** → latest *release* run → download the
    **`DeskNamer-macOS-apple-silicon-dmg`** artifact (or the DMG attached to a
