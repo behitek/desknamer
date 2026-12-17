@@ -202,14 +202,25 @@ fn dlsym_in(handle: *mut c_void, name: &[u8]) -> Option<*mut c_void> {
     }
 }
 
+/// dlopen handles are raw pointers; this wrapper makes them storable in
+/// `static`s (they are process-wide by definition, and all access is through
+/// `OnceLock` initialisation).
+struct SyncPtr(*mut c_void);
+unsafe impl Send for SyncPtr {}
+unsafe impl Sync for SyncPtr {}
+
 fn find_sky(name: &[u8]) -> Option<*mut c_void> {
     // SkyLight first (modern home of these symbols), then CoreGraphics
     // (where the legacy `_CGSManagedDisplay*` names lived on older macOS).
-    static SKY: OnceLock<*mut c_void> = OnceLock::new();
-    static CG: OnceLock<*mut c_void> = OnceLock::new();
-    let sky = SKY.get_or_init(|| unsafe { dlopen(SKYLIGHT.as_ptr() as *const c_char, RTLD_LAZY) });
-    let cg = CG.get_or_init(|| unsafe { dlopen(COREGRAPHICS.as_ptr() as *const c_char, RTLD_LAZY) });
-    dlsym_in(*sky, name).or_else(|| dlsym_in(*cg, name))
+    static SKY: OnceLock<SyncPtr> = OnceLock::new();
+    static CG: OnceLock<SyncPtr> = OnceLock::new();
+    let sky = SKY
+        .get_or_init(|| SyncPtr(unsafe { dlopen(SKYLIGHT.as_ptr() as *const c_char, RTLD_LAZY) }))
+        .0;
+    let cg = CG
+        .get_or_init(|| SyncPtr(unsafe { dlopen(COREGRAPHICS.as_ptr() as *const c_char, RTLD_LAZY) }))
+        .0;
+    dlsym_in(sky, name).or_else(|| dlsym_in(cg, name))
 }
 
 /// Resolve the private Space symbols once. `None` when unavailable (e.g. a

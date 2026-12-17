@@ -138,7 +138,7 @@ desknamer version | help
 
 | Platform | Enumerate | Switch | UI |
 |---|---|---|---|
-| macOS | CGS `_CGSManagedDisplaySpaces` (pure, fixture-tested parser) | `_CGSManagedDisplaySetCurrentSpace` — no TCC permission, nothing injected, SIP untouched | `NSStatusItem` (tray-icon), title = `emoji name` |
+| macOS | SkyLight `SLSCopyManagedDisplaySpaces` via runtime `dlopen`/`dlsym` (pure, fixture-tested parser; degrades gracefully if Apple removes the symbols) | `CGSManagedDisplaySetCurrentSpace` — no TCC permission, nothing injected, SIP untouched | `NSStatusItem` (tray-icon), title = `emoji name` |
 | Ubuntu X11 | EWMH `_NET_NUMBER_OF_DESKTOPS/_CURRENT_DESKTOP/_NET_CLIENT_LIST` (x11rb) | set `_NET_CURRENT_DESKTOP` (what every pager does) | StatusNotifierItem + `com.canonical.dbusmenu` (hand-rolled on zbus) |
 | Ubuntu GNOME (Wayland & X11) | D-Bus `org.gnome.Shell` `Eval` | `ActivateDesktop(i)` (Eval fallback) | same SNI tray |
 | Any | `SimulatedBackend` | — | everything |
@@ -211,9 +211,13 @@ CI (`.github/workflows/ci.yml`) builds and tests on both `ubuntu-latest` and
 
 ### Known limitations (honest list)
 
-- **macOS side is compile-verified by CI, not runtime-verified on this Linux dev box**
-  (no Apple hardware here). The CGS response parser is pure and fixture-tested; the
-  FFI layer is thin. Run `desknamer doctor` on a Mac to confirm live.
+- **macOS side**: the private SkyLight/CGS symbols are resolved at runtime
+  (`dlopen`+`dlsym`, the WhichSpace/Hammerspoon pattern — link-time `extern`
+  fails because modern macOS doesn't export them). The response parser is pure
+  and fixture-tested on every platform; the FFI/menu-bar layer is compiled and
+  type-checked by CI on `macos-latest`. Run `desknamer doctor` on a Mac to see
+  live symbol status. Known upstream caveat: the space *setter* was reported
+  broken on the macOS 27 beta (reads keep working).
 - **GNOME Wayland tray** requires the AppIndicator extension (GNOME limitation for all
   tray apps, not ours). The panel + backend work regardless.
 - **X11/GNOME desktop names key by index** — those platforms have no stable workspace
